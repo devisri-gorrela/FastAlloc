@@ -3,6 +3,7 @@
 #include <vector>
 #include <thread>
 #include <mutex>
+#include <atomic>
 
 using namespace FastAlloc;
 
@@ -15,7 +16,7 @@ TEST(FastAllocTest, BasicAllocation) {
 TEST(FastAllocTest, LargeAllocation) {
     void* ptr = fast_malloc(1024 * 1024); // 1MB
     EXPECT_NE(ptr, nullptr);
-    
+
     // Write some data to ensure it's mapped correctly
     char* c_ptr = static_cast<char*>(ptr);
     c_ptr[0] = 'X';
@@ -45,23 +46,30 @@ TEST(FastAllocTest, ReallocAndCalloc) {
         EXPECT_EQ(ptr[i], 0);
         ptr[i] = i;
     }
-    
+
     ptr = static_cast<int*>(fast_realloc(ptr, 20 * sizeof(int)));
     EXPECT_NE(ptr, nullptr);
     for (int i = 0; i < 10; ++i) {
         EXPECT_EQ(ptr[i], i);
     }
-    
+
     fast_free(ptr);
 }
 
 TEST(FastAllocTest, MultiThreading) {
-    // Tests thread-local caches and global heap sync
-    auto thread_func = []() {
+    // Tests thread-local caches and global heap sync.
+    // NOTE: Google Test assertions are NOT thread-safe; workers record
+    // failures locally and the main thread asserts on the results.
+    std::atomic<int> null_allocs{0};
+
+    auto thread_func = [&null_allocs]() {
         std::vector<void*> ptrs;
         for (int i = 0; i < 10000; ++i) {
             void* ptr = fast_malloc(32); // Trigger slab allocations rapidly
-            EXPECT_NE(ptr, nullptr);
+            if (!ptr) {
+                ++null_allocs;
+                continue;
+            }
             ptrs.push_back(ptr);
         }
         for (void* ptr : ptrs) {
@@ -70,10 +78,12 @@ TEST(FastAllocTest, MultiThreading) {
     };
 
     std::vector<std::thread> threads;
-    for (int i = 0; i < 8; ++i) {
+    const int n = 8;
+    for (int i = 0; i < n; ++i) {
         threads.emplace_back(thread_func);
     }
     for (auto& t : threads) {
         t.join();
     }
+    EXPECT_EQ(null_allocs.load(), 0);
 }
